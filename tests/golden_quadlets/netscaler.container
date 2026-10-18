@@ -1,0 +1,35 @@
+# Generated from honeylens.honeypots.manifest — do not edit by hand, change the manifest.
+[Unit]
+Description=HoneyLens honeypot netscaler (tcp 443, 80)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=registry.example/honeylens/honeylens/hp-netscaler:main-abc
+ContainerName=hp-netscaler
+Network=pasta
+UserNS=keep-id:uid=1000,gid=1000
+PublishPort=50443:50443
+PublishPort=50080:50080
+Environment=TZ=UTC
+Environment=NETSCALER_TLS_CERT=/var/lib/honeylens/identity/netscaler.crt
+Environment=NETSCALER_TLS_KEY=/var/lib/honeylens/identity/netscaler.key
+Environment=HONEYLENS_PORT_MAP=50443:443,50080:80
+Environment=SENSOR_HOSTNAME=edge-7
+Environment=WAF_CANARY_ENABLED=true
+Environment=WAF_CANARY_SALT=salt-123
+Environment=WAF_CANARY_VENDOR=Acme-Shield
+Volume=/var/lib/sensor/hp-logs:/opt/logs:z
+Volume=/var/lib/sensor/identity/netscaler:/var/lib/honeylens/identity:Z
+ReadOnly=true
+Tmpfs=/tmp
+NoNewPrivileges=true
+DropCapability=ALL
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,23 @@
+# Build context for the honeypot images (containers/honeypot/Containerfile): only what
+# pip installs. No venv, no git, no gate results, no tests or docs.
+.git
+.venv
+out
+tests
+docs
+ci
+containers
+.pre-commit-config.yaml
+.env
+.env.*
+**/__pycache__
+**/*.pyc
+
+.creds*
+.nouresearch*
+# Not matched by `.env.*` (a hyphen, not a dot) — and old local configuration is exactly
+# what must not end up in an image layer.
+.env-*
+build
+dist
+*.egg-info

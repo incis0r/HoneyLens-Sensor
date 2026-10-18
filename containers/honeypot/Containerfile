@@ -1,0 +1,108 @@
+# HoneyLens honeypot image — one Containerfile, one image per honeypot (ARG HONEYPOT).
+#
+#   podman build -f containers/honeypot/Containerfile --build-arg HONEYPOT=modbus \
+#          -t localhost/honeylens/hp-modbus:latest .
+#
+# The same base as the dependency lock (ci/lock.Containerfile): Rocky Linux 9, Python 3.12
+# from AppStream. The dependencies are installed from requirements.txt with --require-hashes, so
+# the image contains exactly the files that passed pip-audit in `make lock`.
+#
+# The image contains NO: credentials, .env, certificates, serial numbers. The identity
+# is created on first start in a volume (see honeylens.honeypots.manifest).
+# The process is the user `honeylens` (uid 1000), not root — also inside the container's
+# namespace. A protocol port < 1024 the honeypot binds as 30000+port (manifest), so it
+# needs neither privileges nor a sysctl; the host does DNAT. The quadlet mounts volumes with
+# `UserNS=keep-id:uid=1000`, so uid 1000 in the container is the user's uid on the host.
+#
+# Layer order is the point of this file. ~45 images are built from it and shipped in two RPMs: a
+# large one that rarely changes (everything up to and including `runtime-base`) and a small one
+# that changes with every release (our code). So:
+#   deps          dnf + the Python dependencies           shared by all images, changes rarely
+#   builder       our package, built on top of deps       thrown away; only its output is copied
+#   runtime-base  deps minus pip, plus user and dirs      shared by all images
+#   (final)       runtime-base + ONE layer of our code, then ARG HONEYPOT and metadata only
+# Before this split the clean-up RUN sat after ARG HONEYPOT and was duplicated in every image
+# (12.6 MB x 45), and the dependencies shared a layer with our code (142 MB re-shipped per release).
+FROM quay.io/rockylinux/rockylinux:9 AS deps
+
+# dnf update: the rockylinux:9 base image is a release snapshot; without updating, trivy
+# sees dozens of already-fixed CVEs in it (measurement 2026-09-20: 72 HIGH/CRITICAL before,
+# see the 1.0 plan, layer 5). openssl: the monolith and the K8s honeypot generate their own certificate
+# with the openssl command (as in 0.9).
+RUN dnf -y update \
+    && dnf -y install python3.12 python3.12-pip openssl \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
+
+# The dependencies are requirements.txt, installed whole and hash-checked. That is exactly the
+# package's DECLARED runtime closure: `make lock` compiles it from pyproject.toml alone, and the
+# host-only and optional libraries (ldap3, pyroute2, the uvicorn[standard] extras, ...) are in
+# requirements-host.txt, which never reaches a decoy. Only the lock is copied, so this layer
+# depends on requirements.txt and on nothing else -- never on src/ or pyproject.toml.
+WORKDIR /build
+COPY requirements.txt ./
+RUN python3.12 -m venv /opt/honeylens/venv \
+    && /opt/honeylens/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/honeylens/venv/bin/pip install --no-cache-dir --require-hashes -r requirements.txt
+
+ENV PATH="/opt/honeylens/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    TZ=UTC
+
+# --- builder: our code, installed into the same venv path so console-script shebangs read
+# /opt/honeylens/venv/bin/python. Nothing here reaches the image except the staged copy below.
+FROM deps AS builder
+COPY pyproject.toml README.md ./
+COPY src ./src
+# What reaches the image is what pip actually installed: the files of the distribution's RECORD
+# (every top-level package under src/ -- honeylens AND honeylens_plugin_api --, dist-info, console
+# scripts, bytecode), never a hand-written list of names. Paths are resolved (realpath): the venv's
+# lib64 is a symlink to lib, and copying through it would turn it into a second, real directory.
+# A RECORD path outside the venv, or one that is not a regular file, fails the build (nothing is
+# skipped silently); directories are created with the source directory's mode.
+RUN /opt/honeylens/venv/bin/pip install --no-cache-dir --no-deps . \
+    && /opt/honeylens/venv/bin/python -c "import importlib.metadata as m, os, shutil, sys; V = '/opt/honeylens/venv/'; fs = [os.path.realpath(str(f.locate())) for f in m.distribution('honeylens').files]; bad = [p for p in fs if not p.startswith(V)]; bad and sys.exit('RECORD lists paths outside the venv: %s' % bad); miss = [p for p in fs if not os.path.isfile(p)]; miss and sys.exit('RECORD lists a path that is not a regular file: %s' % miss); ds = sorted({'/'.join(p.split('/')[:i]) for p in fs for i in range(2, p.count('/') + 1)}); [(os.makedirs('/stage' + d, exist_ok=True), shutil.copystat(d, '/stage' + d)) for d in ds]; [shutil.copy2(p, '/stage' + p, follow_symlinks=False) for p in fs]"
+
+# --- runtime-base: everything the old post-ARG RUN did, once, so that it is a single layer shared
+# by every image.
+# The runtime image installs no packages: pip disappears from the venv and from the system. Beyond
+# the attack surface this is about the scan — trivy sees msgpack and pkg_resources vendored inside pip
+# (setuptools 70.3.0, CVE-2025-47273) and reports them as image vulnerabilities.
+FROM deps AS runtime-base
+RUN cd / \
+    && /opt/honeylens/venv/bin/pip uninstall -y pip setuptools \
+    && rm -rf /build \
+    && dnf -y remove python3.12-pip python3.12-setuptools \
+    && dnf clean all \
+    && useradd --uid 1000 --user-group --no-create-home --home-dir /var/lib/honeylens --shell /sbin/nologin honeylens \
+    && mkdir -p /opt/logs/honeypotng /opt/logs/honeyweb /opt/logs/vendor /var/lib/honeylens/identity \
+    && chown -R honeylens:honeylens /opt/logs /var/lib/honeylens
+# /build is gone; without this the COPY below would recreate it as an empty directory.
+WORKDIR /
+
+# --- final image. One COPY layer with our package, its dist-info and the honeylens-* console scripts
+# (package data — migrations, data/*.json, netscaler_profiles, ebpf/*.c, images — lives inside the
+# package directory and travels with it).
+FROM runtime-base
+COPY --from=builder /stage/ /
+
+# ARG HONEYPOT is declared only AFTER everything above: every instruction after the ARG
+# declaration has the argument's value in its cache key, so with ARG at the top 45 images
+# would mean 45 copies of every layer instead of one shared set. From here on nothing writes
+# files: the two RUNs only check and leave empty layers.
+ARG HONEYPOT
+RUN test -n "$HONEYPOT" || (echo "build-arg HONEYPOT is required" && exit 1)
+RUN honeylens-hp --list | grep -qE "^${HONEYPOT} " || (echo "unknown honeypot ${HONEYPOT}" && exit 1)
+ENV HONEYPOT=${HONEYPOT}
+
+LABEL org.opencontainers.image.title="HoneyLens honeypot ${HONEYPOT}" \
+      org.opencontainers.image.source="https://github.com/HoneyLens/sensor-1.0"
+
+# The honeypot is PID 1 (exec below). Python without a handler ignores SIGTERM, so `podman stop`
+# waited 10 s and finished it off with SIGKILL; on SIGINT the interpreter raises KeyboardInterrupt, which
+# every honeypot handles as a clean shutdown (measured 2026-09-20 on sensor-b).
+STOPSIGNAL SIGINT
+VOLUME ["/opt/logs", "/var/lib/honeylens/identity"]
+USER honeylens
+WORKDIR /var/lib/honeylens
+ENTRYPOINT ["/bin/sh", "-c", "exec honeylens-hp \"$HONEYPOT\""]
