@@ -1,0 +1,30 @@
+# Generated from honeylens.honeypots.manifest — do not edit by hand, change the manifest.
+[Unit]
+Description=HoneyLens honeypot ssh (tcp 22)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=registry.example/honeylens/honeylens/hp-ssh:main-abc
+ContainerName=hp-ssh
+Network=pasta
+UserNS=keep-id:uid=1000,gid=1000
+PublishPort=30022:30022
+Environment=TZ=UTC
+Environment=HP_SSH_HOST_KEY_DIR=/var/lib/honeylens/identity/hostkeys
+Environment=HONEYLENS_PORT_MAP=30022:22
+Environment=HP_SSH_PORT=30022
+Volume=/var/lib/sensor/hp-logs:/opt/logs:z
+Volume=/var/lib/sensor/identity/ssh:/var/lib/honeylens/identity:Z
+ReadOnly=true
+Tmpfs=/tmp
+NoNewPrivileges=true
+DropCapability=ALL
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target

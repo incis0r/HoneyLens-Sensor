@@ -1,0 +1,63 @@
+[Unit]
+# HoneyLens MITM detector — ONE instance per monitored interface; the systemd template
+# instance (%i) IS the interface, e.g. `honeylens-mitm@eno1.420`. Enable one per live VLAN
+# (and one for the trunk, e.g. `honeylens-mitm@eno1`).
+#
+# This is a SYSTEM unit, NOT a `systemctl --user` unit like the honeypot quadlets: sniffing an
+# interface needs CAP_NET_RAW, which a rootless user service cannot obtain. Install into
+# /etc/systemd/system/ (or ~/.config via a drop-in only if the user has the caps — normally not).
+#
+# Replaces the 0.9 per-VLAN `sensor-mitm-eno1-NNN.service`.
+#
+# The paths point at the `sensor` service account, which is where the sensor tree belongs — not
+# at an operator's login account. They are spelled out because a system unit's %h is root's
+# home, so %h cannot stand in here. If your service account is named differently, change the
+# three paths below; what must not happen is pointing them back at a human login account, whose
+# home gets `ProtectHome`d, relocated or removed and takes the sensor down with it.
+Description=HoneyLens MITM detector (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/sensor/sensor-1.0
+EnvironmentFile=-/home/sensor/honeylens-state/.env
+Environment=PYTHONUNBUFFERED=1
+# BCC takes the kernel headers from the kheaders module where no kernel development package
+# is installed, and loading a module is the one thing this unit must not be able to do. So
+# it is loaded here, before the service and outside its bound (+); absent module is fine (-).
+ExecStartPre=+-/usr/sbin/modprobe kheaders
+ExecStart=/home/sensor/sensor-1.0/.venv/bin/honeylens-mitm-detector -i %i
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=60
+UMask=0077
+# Sandbox. The service runs as root because it loads eBPF programs; it does not need the rest
+# of what root can do. Measured on 2026-11-29 on the sensors that run it (kernels 5.14 and
+# 6.12): the program loads, attaches and counts with exactly this set. If a later kernel
+# answers EPERM, add the one capability the denial names, with the reason, and nothing else.
+# CAP_DAC_READ_SEARCH: the venv and the env file live in a 0700 home owned by the service
+# account, which root without it cannot enter.
+# CAP_SETUID/CAP_SETGID: tcpdump on RHEL drops from root to the tcpdump user; without them
+# every monitor exits at once while this unit stays active.
+# CAP_SYS_ADMIN and CAP_DAC_OVERRIDE are not needed (same measurement); with either the
+# bound would be nominal.
+# Not set, on purpose: ProtectKernelModules (it hides /usr/lib/modules, where BCC finds the
+# kernel headers), ProtectKernelTracepoints, ProtectKernelLogs.
+# /var/log stays writable: this service keeps its output file there and swallows the
+# write error, so without the line it would run, look healthy and record nothing.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-/home/sensor/honeylens-state
+ReadWritePaths=-/var/log
+PrivateTmp=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+
+[Install]
+WantedBy=multi-user.target

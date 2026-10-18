@@ -1,0 +1,7 @@
+# Build environment for the sensor's eBPF objects. Nothing from this image ships: it exists so
+# that a sensor needs neither clang nor BCC, only the object this produces. libbpf-devel is
+# in CRB on Rocky 9.
+FROM quay.io/rockylinux/rockylinux:9
+RUN dnf -y install --enablerepo=crb clang llvm libbpf-devel kernel-headers glibc-devel.i686 \
+    && dnf clean all && rm -rf /var/cache/dnf
+WORKDIR /src

@@ -1,0 +1,39 @@
+# ═══════════════════════════════════════════════════════════
+# HoneyLens Sensor 1.0 — HOST-ONLY and optional dependencies
+# ═══════════════════════════════════════════════════════════
+# Lock: make lock compiles this -> requirements-host.txt, with hashes, AFTER requirements.txt and
+# constrained by it (the line below), so a package in both files has one version.
+# Install on a host, after the runtime lock and the package:
+#   pip install --require-hashes -r requirements-host.txt
+# Never in a decoy image: those install requirements.txt only.
+-c requirements.txt
+
+# ── ASGI server extras ────────────────────────────────────
+uvicorn[standard]>=0.20.0       # uvloop, httptools, websockets, watchfiles, python-dotenv, pyyaml
+                                # for the WebUI/API (honeylens-api); the decoys run plain uvicorn
+
+# ── Security ──────────────────────────────────────────────
+ldap3>=2.9                      # optional LDAP/AD authentication backend (auth/ldap_auth.py)
+
+# ── eBPF (userspace) ──────────────────────────────────────
+# BCC is not on PyPI — the bcc module is symlinked from python3-bcc (RPM) into the venv, see the 1.0 plan, Phase 2a.
+pyroute2>=0.7.12                # ebpf_ttl_loader.py: attaching the program to TC egress; 0.9 took
+                                # it from the RPM python3-pyroute2 for 3.9, in the 3.12 venv it must come from PyPI
+
+# ── Data ──────────────────────────────────────────────────
+defusedxml>=0.7.1   # ttl_profiler.py: parse Nmap XML safely (CVE-class XXE protection)
+
+# ── Security floors on TRANSITIVE dependencies ────────────
+pyasn1>=0.6.5                   # via ldap3. CVE-2026-119194/119195/119196/119197 (4x HIGH), all
+                                # denial of service in the ASN.1 decoder: hash collisions in
+                                # schemaless container decoding, quadratic processing of
+                                # fragmented ASN.1, constructed BIT STRING re-copying, and a
+                                # large-mantissa blow-up in binary REAL. Fixed in 0.6.5.
+                                # Reachability is narrower than four HIGHs suggest, and the
+                                # distinction is worth recording: the LDAP decoy parses attacker
+                                # BER with its OWN hand-rolled reader (hp_ldap.py) and never
+                                # touches pyasn1, so port 389 does not reach this code. The only
+                                # consumer is auth/ldap_auth.py, decoding responses from the
+                                # operator's own AD. Floored anyway -- a DoS library one version
+                                # behind is a DoS library, and without the floor the next
+                                # `make lock` walks straight back onto 0.6.4.

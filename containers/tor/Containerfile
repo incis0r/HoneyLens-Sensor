@@ -1,0 +1,28 @@
+# HoneyLens Tor SOCKS proxy — the one egress the stage-fetcher uses.
+#
+#   podman build -f containers/tor/Containerfile -t localhost/honeylens/tor:latest containers/tor
+#
+# The build context is containers/tor (not the repo root): the root .containerignore excludes
+# containers/, so a root-context build would filter torrc out ("no items matching glob").
+#
+# Deliberately not the Rocky honeypot base: this image ships no HoneyLens code and nothing an
+# attacker reaches. It is a Tor daemon and nothing else. It serves SOCKS on the internal podman
+# network only (the quadlet publishes no host port), and reaches the internet on its separate
+# pasta interface to build circuits. The data directory is a tmpfs (see the quadlet), so no
+# circuit state survives a restart.
+FROM docker.io/library/alpine:3.20
+
+RUN apk add --no-cache tor \
+    && rm -rf /var/cache/apk/*
+
+# SocksPort on all interfaces *inside the container*: with no published port and only the
+# internal network attached, the sole client that can reach it is the stage-fetcher on that
+# network. SafeSocks/TestSocks reject the riskiest SOCKS uses; the fetcher uses socks5h
+# (remote resolution), which is allowed.
+COPY torrc /etc/tor/torrc
+
+# Tor refuses to run with a world-readable data dir; the tmpfs is mounted 0700 by the quadlet.
+# Running as the image's root is container-root only (rootless podman maps it to an unprivileged
+# host uid), with NoNewPrivileges and all capabilities dropped by the quadlet.
+STOPSIGNAL SIGINT
+ENTRYPOINT ["/usr/bin/tor", "-f", "/etc/tor/torrc"]

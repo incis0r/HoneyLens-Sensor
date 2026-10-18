@@ -1,0 +1,56 @@
+[Unit]
+# HoneyLens TTL / OS-fingerprint deception — an eBPF TC program that rewrites outbound TTL (and
+# related fields) so the host's OS fingerprint matches the emulated appliances instead of Linux.
+#
+# SYSTEM unit, NOT `systemctl --user`: loading an eBPF TC program needs root (CAP_BPF /
+# CAP_NET_ADMIN). Install into /etc/systemd/system/. The interface comes from the env file
+# (DECEPTION_INTERFACE, else INTERFACE); the loader aborts if the interface does not exist.
+# Needs a kernel with eBPF TC (Rocky 9's 5.14 is fine). Replaces the 0.9 `sensor-ttl-deception`.
+#
+# The paths point at the `sensor` service account, where the sensor tree belongs — not at an
+# operator's login account. They are explicit because a system unit's %h is root's home. Change
+# them if your service account is named differently; do not point them back at a login account.
+Description=HoneyLens TTL / OS-fingerprint deception (eBPF TC)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/sensor/sensor-1.0
+EnvironmentFile=-/home/sensor/honeylens-state/.env
+Environment=PYTHONUNBUFFERED=1
+# BCC takes the kernel headers from the kheaders module where no kernel development package
+# is installed, and loading a module is the one thing this unit must not be able to do. So
+# it is loaded here, before the service and outside its bound (+); absent module is fine (-).
+ExecStartPre=+-/usr/sbin/modprobe kheaders
+ExecStart=/home/sensor/sensor-1.0/.venv/bin/honeylens-ttl-deception
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=60
+# Sandbox. The service runs as root because it loads eBPF programs; it does not need the rest
+# of what root can do. Measured on 2026-11-29 on the sensors that run it (kernels 5.14 and
+# 6.12): the program loads, attaches and counts with exactly this set. If a later kernel
+# answers EPERM, add the one capability the denial names, with the reason, and nothing else.
+# CAP_DAC_READ_SEARCH: the venv and the env file live in a 0700 home owned by the service
+# account, which root without it cannot enter.
+# CAP_SYS_ADMIN and CAP_DAC_OVERRIDE are not needed (same measurement); with either the
+# bound would be nominal.
+# Not set, on purpose: ProtectKernelModules (it hides /usr/lib/modules, where BCC finds the
+# kernel headers), ProtectKernelTracepoints, ProtectKernelLogs.
+# /var/log stays writable: this service keeps its output file there and swallows the
+# write error, so without the line it would run, look healthy and record nothing.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-/home/sensor/honeylens-state
+ReadWritePaths=-/var/log
+PrivateTmp=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+
+[Install]
+WantedBy=multi-user.target
