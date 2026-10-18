@@ -1,0 +1,29 @@
+[Unit]
+# Daemon that moves the decoys' JSON events into sensor_events (classification, attack
+# patterns, ICS verdicts, canaries). Every decoy except FortiGate and PAN-OS writes through
+# sink.py into the directory this drains. Without it the decoys run and log, and the database
+# stays empty. The log directory is read from HONEYPOTNG_LOG_DIR in the env file and must be
+# the HOST side of the decoys' log mount.
+Description=HoneyLens ingest: honeypot decoy events into the database
+After=network-online.target honeylens-db.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/sensor-1.0
+Environment=HONEYLENS_ENV_FILE=%h/honeylens-state/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/sensor-1.0/.venv/bin/honeylens-ingest-honeypot
+Restart=always
+RestartSec=10
+TimeoutStopSec=60
+UMask=0077
+# Baseline sandbox: directives a user manager applies without a mount namespace.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

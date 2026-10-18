@@ -1,0 +1,22 @@
+# HoneyLens Tor proxy config. SOCKS only; no relaying, no control port.
+#
+# IsolateDestAddr/IsolateDestPort: give each distinct target its own circuit, so two staging
+# fetches to different operators do not share an exit node within the 10-minute window. That
+# denies an operator who controls or watches an exit the ability to correlate our collections.
+SocksPort 0.0.0.0:9050 IsolateDestAddr IsolateDestPort
+DataDirectory /var/lib/tor
+
+# SafeSocks refuses the oldest, leaky SOCKS shapes (SOCKS4 without 4a, i.e. a connection to an
+# IP the *client* resolved). It does NOT block a literal IP sent over SOCKS5 as a hostname --
+# the fetcher always uses socks5h (Tor resolves), and sends even a literal target such as a
+# staging host's bare IP as a name, so Tor builds the circuit and connects. This is why a
+# dotted-quad staging host still works with SafeSocks on.
+SafeSocks 1
+# We are a client, never a relay or exit for anyone else.
+ClientOnly 1
+ExitRelay 0
+SocksTimeout 120
+
+# Quiet, and no control surface.
+Log notice stderr
+RunAsDaemon 0

@@ -1,0 +1,29 @@
+# Generated from honeylens.honeypots.manifest — do not edit by hand, change the manifest.
+[Unit]
+Description=HoneyLens honeypot http (tcp 80)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=registry.example/honeylens/honeylens/hp-http:main-abc
+ContainerName=hp-http
+Network=pasta
+UserNS=keep-id:uid=1000,gid=1000
+PublishPort=30080:30080
+Environment=TZ=UTC
+Environment=HONEYLENS_PORT_MAP=30080:80
+Environment=HP_HTTP_PORT=30080
+Environment=HONEYLENS_H2_CAPTURE=true
+Volume=/var/lib/sensor/hp-logs:/opt/logs:z
+ReadOnly=true
+Tmpfs=/tmp
+NoNewPrivileges=true
+DropCapability=ALL
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target
